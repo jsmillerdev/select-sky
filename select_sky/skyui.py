@@ -397,7 +397,7 @@ def empty_state(title, hint, y=96):
     """Centred message for a view with nothing to show, in psql's voice."""
     bolt(W / 2 - 12, y - 34, 24, GREEN_MID, GREEN_DIM)
     text(title, W / 2, y, TEXT, F_BODY, 0, CENTER_X)
-    text(hint, W / 2, y + 18, TEXT_3, F_BODY, 0, CENTER_X)
+    text(fit(hint, W - 16), W / 2, y + 18, TEXT_3, F_BODY, 0, CENTER_X)
 
 
 def no_rows(app, y=96):
