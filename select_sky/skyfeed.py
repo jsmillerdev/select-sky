@@ -105,6 +105,31 @@ def get_json(url):
         r.close()
 
 
+def ssid_name(ssid):
+    """A network's name for a one-line note, cut to leave room for the words around it."""
+    return '"%s"' % (ssid if len(ssid) <= 16 else ssid[:16] + "...")
+
+
+def wifi_why(net, w, name):
+    """Why this join will not come up, in one line, or None while it still might.
+
+    network.WLAN.status() keeps the last attempt's verdict until the next
+    connect(), so the reason is still there to read a frame later. Each code is
+    looked up by name: firmware that does not define one never matches it.
+    """
+    try:
+        st = w.status()
+    except Exception:          # the browser, and firmware without status()
+        return None
+    for code_name, why in (("STAT_NO_AP_FOUND", "No 2.4 GHz network " + name),
+                           ("STAT_WRONG_PASSWORD", "Wrong WIFI_PASSWORD in secrets.py"),
+                           ("STAT_CONNECT_FAIL", "Wi-Fi " + name + " refused the badge")):
+        code = getattr(net, code_name, None)
+        if code is not None and st == code:
+            return why
+    return None
+
+
 def _row(r):
     """One feed row as a clean 16-tuple, or None when it cannot be trusted."""
     try:
@@ -187,6 +212,7 @@ class Feed:
         self._real = False          # a live source has answered this session
         self._join_ms = None        # when the current spell without Wi-Fi began
         self._join_at = None        # when Wi-Fi was last asked to join
+        self._wifi_why = None       # why the last join failed, while that is known
         self._located = False
         self._geo_at = None         # when to try the IP lookup again, None when it is settled
         self._geo_left = 0
@@ -457,21 +483,29 @@ class Feed:
             import network
             w = network.WLAN(network.STA_IF)
             if w.active() and w.isconnected():
-                self._join_ms = self._join_at = None
+                self._join_ms = self._join_at = self._wifi_why = None
                 return True
+            if secrets is None:
+                self.note = "Add secrets.py to the badge drive"
+                return None
             ssid = getattr(secrets, "WIFI_SSID", "")
             if not ssid:
-                self.note = "Add Wi-Fi to secrets.py"
+                self.note = "Add WIFI_SSID to secrets.py"
                 return None
-            self.note = "Joining Wi-Fi"
+            name = ssid_name(ssid)
+            self._wifi_why = wifi_why(network, w, name) or self._wifi_why
+            self.note = self._wifi_why or ("Joining " + name)
             if self._join_ms is None:
                 self._join_ms = now
             if self._join_at is None or now - self._join_at >= JOIN_RETRY_MS:
                 self._join_at = now
+                self._wifi_why = None       # the next try gets to fail on its own terms
                 w.active(True)
                 w.connect(ssid, getattr(secrets, "WIFI_PASSWORD", ""))
         except Exception:
             return None
+        if self._wifi_why:
+            return None                     # a named failure: waiting out the window cannot help
         return False if now - self._join_ms < JOIN_MS else None
 
     # ---- jobs ----------------------------------------------------------

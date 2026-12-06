@@ -139,6 +139,24 @@ The feeds ask for a contact in the User-Agent, so change `USER_AGENT` in
 The complete steps are in the
 [first app guide](https://badge.select/guides/first-program).
 
+### When the badge stays on DEMO
+
+A badge with Wi-Fi needs no relay, so **DEMO** there means nothing answered.
+**Setup → Data source** names the reason in the line under the row:
+
+| The line says | What to do |
+| --- | --- |
+| `Add secrets.py to the badge drive` | Put `secrets.py` at the top of the TUFTY drive, beside `apps`, not inside the app folder. |
+| `Add WIFI_SSID to secrets.py` | The file is there but names no network. |
+| `No 2.4 GHz network "..."` | The badge radio is 2.4 GHz only and cannot see this name. Check it character for character, and give it a 2.4 GHz network: a 5 GHz one is invisible even when your phone sees the same name. |
+| `Wrong WIFI_PASSWORD in secrets.py` | The network refused the password. |
+| `Wi-Fi "..." refused the badge` | The join failed for another reason, such as a captive portal or a full router. |
+| `Joining "..."` | Still trying. It gives up after 30 seconds and retries every 30 seconds after that. |
+| `adsb.fi: no answer` | Wi-Fi is up and a feed is down. The app tries the next one by itself. |
+
+**Live data** in Setup reading `Off` also keeps the badge on demo traffic, and
+that switch is saved across restarts.
+
 ## Set your exact position
 
 The badge has no GPS. Without help it takes home from your IP address, which is

@@ -985,14 +985,28 @@ def payload(*rows, now=1791039228):
     return {"now": now, "n": len(rows), "a": [list(r) for r in rows]}
 
 
-class Radio:
-    """network.WLAN(STA_IF) on the harness clock: up join_ms after the first connect(), never when join_ms is None."""
+# network.WLAN.status() codes, as the firmware defines them.
+STAT_IDLE, STAT_CONNECTING, STAT_GOT_IP = 0, 1, 3
+STAT_CONNECT_FAIL, STAT_NO_AP_FOUND, STAT_WRONG_PASSWORD = -1, -2, -3
 
-    def __init__(self, clock, join_ms=None, up=False):
-        self.clock, self.join_ms = clock, join_ms
+
+class Radio:
+    """network.WLAN(STA_IF) on the harness clock: up join_ms after the first connect(), never when join_ms is None.
+
+    stat is what status() reports while it is down, or None for firmware whose
+    radio has no status().
+    """
+
+    def __init__(self, clock, join_ms=None, up=False, stat=None):
+        self.clock, self.join_ms, self.stat = clock, join_ms, stat
         self.on, self.asks = up, [-10 ** 9] if up else []
         if up:
             self.join_ms = 0
+
+    def status(self):
+        if self.stat is None:
+            raise AttributeError("status")       # the first firmware had none
+        return STAT_GOT_IP if self.isconnected() else self.stat
 
     def active(self, flag=None):
         if flag is None:
@@ -1012,17 +1026,23 @@ class FeedHarness(unittest.TestCase):
     PROXY = "https://abc.supabase.co/functions/v1/sky"
     GEO = {"success": True, "latitude": 40.64, "longitude": -73.78, "city": "Testville", "timezone": {"offset": -14400}}
 
-    def build(self, proxy=None, on_badge=False, home=(37.6213, -122.379, "SFO"), settings=None, ssid="x", join_ms=None):
+    def build(self, proxy=None, on_badge=False, home=(37.6213, -122.379, "SFO"), settings=None, ssid="x", join_ms=None,
+              stat=None):
+        """ssid None stands for a badge with no secrets.py at all."""
         s = {"range": 25, "ground": False, "home": "", "track": "", "metric": False}
         s.update(settings or {})
         self.t = 0
         self.urls = []                                       # every request, in order
-        self.radio = Radio(lambda: self.t, join_ms, up=join_ms == 0)
-        network = SimpleNamespace(STA_IF=0, WLAN=lambda i: self.radio)
+        self.radio = Radio(lambda: self.t, join_ms, up=join_ms == 0, stat=stat)
+        network = SimpleNamespace(STA_IF=0, WLAN=lambda i: self.radio, STAT_IDLE=STAT_IDLE,
+                                  STAT_CONNECTING=STAT_CONNECTING, STAT_GOT_IP=STAT_GOT_IP,
+                                  STAT_CONNECT_FAIL=STAT_CONNECT_FAIL, STAT_NO_AP_FOUND=STAT_NO_AP_FOUND,
+                                  STAT_WRONG_PASSWORD=STAT_WRONG_PASSWORD)
         patches = [mock.patch.object(config, "PROXY_URL", self.PROXY if proxy is None else proxy),
                    mock.patch.object(config, "HOME", home), mock.patch.object(skyfeed, "ON_BADGE", on_badge),
                    mock.patch.object(skyfeed, "requests", object()),
-                   mock.patch.object(skyfeed, "secrets", SimpleNamespace(WIFI_SSID=ssid, WIFI_PASSWORD="y")),
+                   mock.patch.object(skyfeed, "secrets",
+                                     None if ssid is None else SimpleNamespace(WIFI_SSID=ssid, WIFI_PASSWORD="y")),
                    mock.patch.object(time, "ticks_ms", lambda: self.t),
                    mock.patch.dict(sys.modules, {"network": network})]
         for p in patches:
@@ -1344,7 +1364,7 @@ class FeedStartup(FeedHarness):
         self.pump(19900)
         self.assertEqual(self.urls, [])
         self.assertFalse(f.busy)                             # waiting needs no SYNC frame
-        self.assertEqual(f.note, "Joining Wi-Fi")
+        self.assertEqual(f.note, 'Joining "x"')
         self.assertEqual(len(self.radio.asks), 1)            # asked once, not every poll
         self.pump(30000)
         self.assertEqual((f.status, f.source, self.model.home_label), ("LIVE", "edge fn", "TESTVILLE"))
@@ -1357,8 +1377,69 @@ class FeedStartup(FeedHarness):
         self.serve({"supabase": payload(row("real1"))})
         self.pump(60000)
         self.assertEqual(f.status, "DEMO")
-        self.assertEqual(f.note, "Demo traffic. Add Wi-Fi to secrets.py")
+        self.assertEqual(f.note, "Demo traffic. Add WIFI_SSID to secrets.py")
         self.assertEqual((self.urls, self.radio.asks), ([], []))     # never joins, never asks the firmware to
+
+    def test_a_badge_with_no_secrets_file_at_all_says_to_add_one(self):
+        f = self.build(on_badge=True, ssid=None)
+        self.serve({"supabase": payload(row("real1"))})
+        self.pump(60000)
+        self.assertEqual((f.status, f.note), ("DEMO", "Demo traffic. Add secrets.py to the badge drive"))
+        self.assertEqual((self.urls, self.radio.asks), ([], []))
+
+    def test_a_network_the_badge_cannot_see_names_it_and_the_band_it_needs(self):
+        f = self.build(on_badge=True, ssid="Hu Home", stat=STAT_NO_AP_FOUND)
+        self.serve({"supabase": payload(row("real1"))})
+        self.pump(skyfeed.JOIN_MS - 2000)                            # the verdict beats the join window
+        self.assertEqual((f.status, f.note), ("DEMO", 'Demo traffic. No 2.4 GHz network "Hu Home"'))
+        self.assertEqual(self.urls, [])
+
+    def test_a_refused_password_names_the_setting_to_fix(self):
+        f = self.build(on_badge=True, stat=STAT_WRONG_PASSWORD)
+        self.serve({"supabase": payload(row("real1"))})
+        self.pump(skyfeed.JOIN_MS - 2000)
+        self.assertEqual((f.status, f.note), ("DEMO", "Demo traffic. Wrong WIFI_PASSWORD in secrets.py"))
+
+    def test_a_refused_join_names_the_network(self):
+        f = self.build(on_badge=True, stat=STAT_CONNECT_FAIL)
+        self.serve({"supabase": payload(row("real1"))})
+        self.pump(skyfeed.JOIN_MS - 2000)
+        self.assertEqual((f.status, f.note), ("DEMO", 'Demo traffic. Wi-Fi "x" refused the badge'))
+
+    def test_a_named_failure_keeps_asking_the_radio_to_join(self):
+        self.build(on_badge=True, stat=STAT_NO_AP_FOUND)
+        self.serve({"supabase": payload(row("real1"))})
+        self.pump(200000)
+        self.assertGreater(len(self.radio.asks), 2)
+        self.assertTrue(all(b - a >= skyfeed.JOIN_RETRY_MS for a, b in zip(self.radio.asks, self.radio.asks[1:])))
+
+    def test_a_network_that_appears_later_goes_live_from_the_demo(self):
+        f = self.build(on_badge=True, stat=STAT_NO_AP_FOUND)
+        self.serve({"supabase": payload(row("real1"))})
+        self.pump(skyfeed.JOIN_MS)
+        self.assertEqual(f.status, "DEMO")
+        self.radio.stat, self.radio.join_ms, self.radio.asks = STAT_CONNECTING, 1000, []
+        self.pump(self.t + skyfeed.RETRY_LIVE_MS + skyfeed.JOIN_RETRY_MS + 20000)
+        self.assertEqual((f.status, f.source), ("LIVE", "edge fn"))
+        self.assertIsNone(f._wifi_why)
+
+    def test_a_long_network_name_is_cut_so_the_reason_still_fits_one_line(self):
+        f = self.build(on_badge=True, ssid="A Very Long Network Name Indeed", stat=STAT_NO_AP_FOUND)
+        self.serve({"supabase": payload(row("real1"))})
+        self.pump(skyfeed.JOIN_MS - 2000)
+        self.assertEqual(f.note, 'Demo traffic. No 2.4 GHz network "A Very Long Netw..."')
+
+    def test_a_status_the_app_does_not_know_waits_rather_than_guess(self):
+        radio = SimpleNamespace(status=lambda: 7)
+        net = SimpleNamespace(STAT_NO_AP_FOUND=-2, STAT_WRONG_PASSWORD=-3, STAT_CONNECT_FAIL=-1)
+        self.assertIsNone(skyfeed.wifi_why(net, radio, '"x"'))
+        self.assertIsNone(skyfeed.wifi_why(SimpleNamespace(), radio, '"x"'))     # firmware without the names
+
+    def test_firmware_whose_radio_has_no_status_still_waits_out_the_join_window(self):
+        f = self.build(on_badge=True)                                # stat None: status() raises
+        self.serve({"supabase": payload(row("real1"))})
+        self.pump(skyfeed.JOIN_MS - 2000)
+        self.assertEqual((f.status, f.note), ("WAIT", 'Joining "x"'))
 
     def test_a_badge_whose_wifi_never_comes_up_gives_up_after_the_join_window_and_asks_again(self):
         f = self.build(on_badge=True)

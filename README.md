@@ -107,6 +107,9 @@ The badge shows demo traffic with a **DEMO** chip. Keys: arrows, **A**, **S**
    WIFI_PASSWORD = "your password"
    ```
 
+   The badge radio is 2.4 GHz only. A network that is 5 GHz is invisible to it,
+   even when your phone sees it on the same name.
+
 4. Eject the drive, press RESET and open **Select Sky**.
 
 The badge finds you by IP address and reads adsb.fi and adsb.lol directly. The
